@@ -1,0 +1,11 @@
+on: [push]
+
+jobs:
+  ls:
+    runs-on: docker
+    steps:
+      - uses: https://code.forgejo.org/forgejo/test-setup-forgejo-docker@main
+        with:
+          args: ${{ forgejo.workspace }}/SOMEFILE
+      - run: |
+          test -f ${{ forgejo.workspace }}/SOMEFILE

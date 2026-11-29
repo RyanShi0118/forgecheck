@@ -1,0 +1,16 @@
+on: [push]
+
+jobs:
+  job1:
+    runs-on: lxc
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@v4
+      - run: systemctl --no-pager list-units
+  job2:
+    runs-on: lxc
+    steps:
+      - run: echo OK2
+  job3:
+    runs-on: lxc
+    steps:
+      - run: echo OK3

@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "forgecheck"
+version = "0.1.0"
+description = "Pre-flight check for migrating GitHub Actions workflows to Forgejo and Codeberg"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+dependencies = ["PyYAML>=5.4"]
+keywords = ["forgejo", "codeberg", "github-actions", "ci", "migration", "linter"]
+classifiers = [
+  "Environment :: Console",
+  "Programming Language :: Python :: 3",
+  "Topic :: Software Development :: Quality Assurance",
+]
+
+[project.scripts]
+forgecheck = "forgecheck.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

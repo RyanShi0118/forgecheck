@@ -1,0 +1,16 @@
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  preparation:
+    runs-on: docker
+    steps:
+      - run: |
+          echo "FORGEJO_RUN_ATTEMPT=$FORGEJO_RUN_ATTEMPT"
+          [[ $(($FORGEJO_RUN_ATTEMPT % 2)) == 0 ]] || exit 1
+  work:
+    needs: [preparation]
+    runs-on: docker
+    steps:
+      - run:
+          echo "OK"

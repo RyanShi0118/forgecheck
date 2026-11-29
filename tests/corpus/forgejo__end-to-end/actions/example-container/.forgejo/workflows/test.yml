@@ -1,0 +1,8 @@
+on: [push]
+jobs:
+  test:
+    runs-on: docker
+    container:
+      image: data.forgejo.org/oci/alpine:3.24
+    steps:
+      - run: grep Alpine /etc/os-release

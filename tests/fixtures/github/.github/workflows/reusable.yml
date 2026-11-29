@@ -1,0 +1,10 @@
+# Reusable workflow: already Forgejo-friendly.
+on:
+  workflow_call:
+
+jobs:
+  callee:
+    runs-on: docker
+    steps:
+      - uses: actions/checkout@v4
+      - run: echo OK

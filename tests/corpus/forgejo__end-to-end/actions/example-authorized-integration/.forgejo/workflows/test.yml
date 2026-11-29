@@ -1,0 +1,123 @@
+on:
+  push:
+    tags:
+      - 'v1.*'
+
+enable-openid-connect: true
+
+jobs:
+  pre-job:
+    runs-on: docker
+    container:
+      image: data.forgejo.org/oci/ci:2
+    env:
+      TARGET_REPO: ${{ vars.TARGET_REPO }}
+    steps:
+      - name: Get JWT
+        id: jwt
+        env:
+          OIDC_AUD: ${{ vars.AUDIENCE }}
+        run: |
+          jwt=$( \
+            curl --fail \
+            -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$OIDC_AUD" \
+            | jq -r ".value" \
+          )
+          echo "::add-mask::$jwt"
+          echo "jwt=$jwt" >> $FORGEJO_OUTPUT
+
+      - name: Test API access
+        run: |
+          body=$(jq -n --arg label "$LABEL_NAME" '{title: "Issue Title", body: "Issue body. This was caused by a workflow run."}')
+          curl \
+            -v --fail \
+            -H "Authorization: bearer ${{ steps.jwt.outputs.jwt }}" \
+            -H "Content-Type: application/json" \
+            -X POST \
+            -d "$body" \
+            "${{ forgejo.server_url }}/api/v1/repos/root/${TARGET_REPO}/issues"
+
+      - name: Git prep
+        run: |
+          git lfs install
+          git config --global user.email "nobody@example.com"
+          git config --global user.name "end-to-end Test"
+
+      - name: Test Git & Git LFS write w/ bearer authorized integration authentication
+        run: |
+          GIT_CURL_VERBOSE=1 git clone ${{ forgejo.server_url }}/root/${TARGET_REPO}.git target-bearer
+          cd target-bearer
+          echo "This is a write from the other repo." > README.md
+          echo "This is a VERY LARGE FILE written from from the other repo." > LARGEFILE.txt
+          git lfs track "*.txt"
+          git add .
+          git commit -m"write w/ bearer from ${{ forgejo.repository }}"
+          git config http.extraHeader "Authorization: Bearer ${{ steps.jwt.outputs.jwt }}"
+          GIT_CURL_VERBOSE=1 git push origin
+
+      - name: Test Git & Git LFS write w/ basic authorized integration authentication
+        run: |
+          GIT_CURL_VERBOSE=1 git clone ${{ forgejo.server_url }}/root/${TARGET_REPO}.git target-basic
+          cd target-basic
+          echo "This is a second write from the other repo." > README.md
+          echo "This is an updated VERY LARGE FILE written from from the other repo." > LARGEFILE.txt
+          git add .
+          git commit -m"write w/ basic ${{ forgejo.repository }}"
+          GIT_CURL_VERBOSE=1 git \
+            -c credential.helper='!printf "username=any\npassword=${{ steps.jwt.outputs.jwt }}\n"' \
+            push origin
+
+      - name: Test Debian package push w/ bearer authorized integration authentication
+        run: |
+          # Create a minimal valid .deb package
+          mkdir -p deb-build/DEBIAN
+          cat > deb-build/DEBIAN/control <<EOF
+          Package: test-integration
+          Version: 1.0.0
+          Architecture: all
+          Maintainer: nobody@example.com
+          Description: Minimal test package for auth validation
+          EOF
+          dpkg-deb --build deb-build test-integration_1.0.0_all.deb
+
+          curl \
+            -X PUT \
+            --fail \
+            -H "Authorization: bearer ${{ steps.jwt.outputs.jwt }}" \
+            -H "Content-Type: application/octet-stream" \
+            --data-binary @test-integration_1.0.0_all.deb \
+            "${{ forgejo.server_url }}/api/packages/root/debian/pool/bookworm/main/upload"
+          # Delete package to allow local end-to-end test execution to rerun without a full data reset.
+          curl \
+            -X DELETE \
+            --fail \
+            -H "Authorization: bearer ${{ steps.jwt.outputs.jwt }}" \
+            "${{ forgejo.server_url }}/api/packages/root/debian/pool/bookworm/main/test-integration/1.0.0/all"
+
+      - name: Test OCI container push w/ bearer authorized integration authentication
+        run: |
+          # This test isn't running with access to a docker environment internally, so a miniscule OCI container is
+          # created here by using umoci and then pushed to the registry using skopeo.
+          apt-get update -q
+          apt-get install -y umoci skopeo
+
+          umoci init --layout oci-layout
+          umoci new --image oci-layout:latest
+
+          REGISTRY=$(echo "${{ forgejo.server_url }}" | sed 's|https\?://||')
+          skopeo copy \
+            --dest-creds "any:${{ steps.jwt.outputs.jwt }}" \
+            --dest-tls-verify=false \
+            oci:oci-layout:latest \
+            docker://${REGISTRY}/root/${TARGET_REPO}:latest
+
+          # Delete container to allow local end-to-end test execution to rerun without a full data reset.  The OCI
+          # container push here doesn't fail like the Debian one above would, but, it also may not perform the same
+          # work if the `latest` tag already exists.
+          curl \
+            -v --fail \
+            -H "Authorization: bearer ${{ steps.jwt.outputs.jwt }}" \
+            -H "Content-Type: application/json" \
+            -X DELETE \
+            "${{ forgejo.server_url }}/api/v1/packages/root/container/example-authorized-integration-target/latest"

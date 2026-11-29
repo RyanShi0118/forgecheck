@@ -1,0 +1,19 @@
+on: [push]
+
+jobs:
+  ls:
+    runs-on: docker
+    steps:
+      #
+      # This Docker action creates the file SOMEFILE ...
+      #
+      - uses: https://code.forgejo.org/forgejo/test-setup-forgejo-docker@main
+        with:
+          args: ${{ forgejo.workspace }}/SOMEFILE
+      #
+      # ... which then also exists in the job workspace
+      # because both docker containers are automatically
+      # sharing the volume that contains it.
+      #
+      - run: |
+          test -f ${{ forgejo.workspace }}/SOMEFILE

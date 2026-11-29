@@ -1,0 +1,214 @@
+#
+#
+# https://code.forgejo.org/forgejo/end-to-end/settings/actions
+#
+
+on:
+  pull_request:
+  push:
+    branches:
+      - "main"
+  workflow_call:
+    inputs:
+      runner_prefix:
+        description: |
+          Prefix all runs-on definitions with this string, intended to target
+          Linux tests on an architecture other than the default amd64/x86-64.
+          In the future, may be adapted to an additional runner label, rather
+          than a prefix.
+        type: string
+
+enable-email-notifications: true
+
+jobs:
+  build:
+    runs-on: ${{ inputs.runner_prefix || '' }}docker
+    container:
+      image: "data.forgejo.org/oci/node:24-trixie"
+    outputs:
+      built: "${{ steps.build.outputs.built }}"
+      forgejo_versions_json: "${{ steps.build.outputs.forgejo_versions_json }}"
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: https://data.forgejo.org/actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: "1.27"
+      - name: lib/build.sh
+        id: build
+        run: |
+          mkdir $d /tmp/forgejo-upload
+          touch /tmp/forgejo-upload/PLACEHOLDER
+
+          if ! test -f forgejo/build-from-sources; then
+             echo forgejo/build-from-sources is not present, do not build any version from source
+             source lib/lib.sh
+             versions="$RELEASE_NUMBERS"
+             # set by the cascading PR of a Forgejo release build to only test that release
+             if test -f forgejo/release-under-test; then
+               versions="$(cat forgejo/release-under-test)"
+             fi
+             echo "forgejo_versions_json=$(node -p "JSON.stringify(process.argv[1].split(' '))" "$versions")" >> $FORGEJO_OUTPUT
+             echo "built=no" >> $FORGEJO_OUTPUT
+             exit 0
+          fi
+
+          set -x
+          #
+          # SQLite needs gcc to be compiled
+          #
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -qq
+          apt-get -q install -y -qq build-essential
+
+          d=/tmp/forgejo-binaries
+
+          for version in $(cat forgejo/build-from-sources) ; do
+            lib/build.sh $version $d
+            forgejo=$d/forgejo-$version-dev
+            $forgejo --version
+            mv $forgejo /tmp/forgejo-upload/forgejo-$version
+          done
+
+          echo "forgejo_versions_json=$(node -p "JSON.stringify(process.argv[1].split(' '))" "$(cat forgejo/build-from-sources)")" >> $FORGEJO_OUTPUT
+          echo "built=yes" >> $FORGEJO_OUTPUT
+
+      - name: steps context dump for debug
+        run: |
+          set -x
+          cat <<EOF
+          ${{ toJSON(steps) }}
+          EOF
+
+      - uses: actions/upload-artifact@c6a366c94c3e0affe28c06c8df20a878f24da3cf # v3.2.2
+        if: ${{ steps.build.outputs.built == 'yes' }}
+        with:
+          name: forgejo-dev
+          path: /tmp/forgejo-upload
+
+  validate:
+    needs: [build]
+    runs-on: lxc-trixie
+    if: inputs.runner_prefix == '' # typescript validation doesn't need multiplatform testing
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: https://data.forgejo.org/actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: "1.27"
+      - name: Install dependencies
+        run: |
+          ./end-to-end.sh run dependencies
+      - name: Validate TypeScript
+        run: |
+          pnpm exec tsc -p tsconfig.json
+
+  packages:
+    needs: [build]
+    runs-on: ${{ inputs.runner_prefix || '' }}lxc-trixie
+    strategy:
+      matrix:
+        forgejo_version: ${{ fromJSON(needs.build.outputs.forgejo_versions_json) }}
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: ./.forgejo/prepare-end-to-end
+        with:
+          cache_key: ${{ inputs.runner_prefix }}
+          built: ${{ needs.build.outputs.built }}
+      - run: su forgejo -c "./end-to-end.sh test_packages ${{ matrix.forgejo_version }}"
+      - if: ${{ needs.build.outputs.built == 'yes' }}
+        uses: ./.forgejo/upload-coverage
+        with:
+          scope: packages
+      - name: full logs
+        if: always()
+        run: su forgejo -c "./end-to-end.sh show_logs"
+
+  actions:
+    needs: [build]
+    runs-on: ${{ inputs.runner_prefix || '' }}lxc-trixie
+    strategy:
+      matrix:
+        forgejo_version: ${{ fromJSON(needs.build.outputs.forgejo_versions_json) }}
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: ./.forgejo/prepare-end-to-end
+        with:
+          cache_key: ${{ inputs.runner_prefix }}
+          built: ${{ needs.build.outputs.built }}
+      - run: ./end-to-end.sh prepare_dockerd
+      - run: su forgejo -c "./end-to-end.sh test_actions ${{ matrix.forgejo_version }}"
+      - if: ${{ needs.build.outputs.built == 'yes' }}
+        uses: ./.forgejo/upload-coverage
+        with:
+          scope: actions
+      - name: full logs
+        if: always()
+        run: su forgejo -c "./end-to-end.sh show_logs"
+
+  federation:
+    needs: [build]
+    runs-on: lxc-trixie
+    if: inputs.runner_prefix == '' # experimental federation doesn't benefit from multiplatform testing
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: ./.forgejo/prepare-end-to-end
+        with:
+          cache_key: ${{ inputs.runner_prefix }}
+          built: ${{ needs.build.outputs.built }}
+      - name: install zstd
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get -q install -y -qq zstd
+      - name: setup dbus
+        run: |
+          apt-get -q install -y -qq dbus
+          systemctl enable --now dbus
+      - name: run test_federation
+        run: |
+          chown -R forgejo:forgejo .
+          su forgejo -c "./end-to-end.sh test_federation"
+      - if: ${{ needs.build.outputs.built == 'yes' }}
+        uses: ./.forgejo/upload-coverage
+        with:
+          scope: federation
+      - name: full logs
+        if: always()
+        run: su forgejo -c "./end-to-end.sh show_logs"
+
+  upgrade:
+    name: upgrade and storage
+    needs: [build]
+    runs-on: ${{ inputs.runner_prefix || '' }}lxc-trixie
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: ./.forgejo/prepare-end-to-end
+        with:
+          cache_key: ${{ inputs.runner_prefix }}
+          built: ${{ needs.build.outputs.built }}
+      - run: su forgejo -c "./end-to-end.sh test_upgrades"
+      - run: su forgejo -c "./end-to-end.sh test_storage"
+      - if: ${{ needs.build.outputs.built == 'yes' }}
+        uses: ./.forgejo/upload-coverage
+        with:
+          scope: upgrade
+      - name: full logs
+        if: always()
+        run: su forgejo -c "./end-to-end.sh show_logs"
+
+  proxyproto:
+    name: PROXY protocol
+    needs: [build]
+    runs-on: ${{ inputs.runner_prefix || '' }}lxc-trixie
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: ./.forgejo/prepare-end-to-end
+        with:
+          cache_key: ${{ inputs.runner_prefix }}
+          built: ${{ needs.build.outputs.built }}
+      - run: su forgejo -c "./end-to-end.sh test_proxyproto"
+      - if: ${{ needs.build.outputs.built == 'yes' }}
+        uses: ./.forgejo/upload-coverage
+        with:
+          scope: proxy
+      - name: full logs
+        if: always()
+        run: su forgejo -c "./end-to-end.sh show_logs"

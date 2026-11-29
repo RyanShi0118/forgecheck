@@ -1,0 +1,96 @@
+on: [push]
+
+env:
+    STEP_VERSION: 0.30.7-rc1  # renovate: datasource=github-releases depName=step-cli packageName=smallstep/cli
+
+jobs:
+    generation-allowed:
+        enable-openid-connect: true
+        runs-on: docker
+        container:
+            image: data.forgejo.org/oci/ci:2
+        steps:
+            - run: |
+                  case "$(uname -m)" in
+                    x86_64) arch=amd64 ;;
+                    aarch64) arch=arm64 ;;
+                    *) echo "unexpected architecture: $(uname -m)"; exit 1 ;;
+                  esac
+                  curl --fail -L -o step-linux.tar.gz https://dl.smallstep.com/gh-release/cli/gh-release-header/v0.30.7-rc1/step_linux_0.30.7-rc1_${arch}.tar.gz
+                  tar -xzvf ./step-linux.tar.gz
+                  chmod a+x ./step_*/bin/step
+                  echo $(pwd)/step_*/bin >> $FORGEJO_PATH
+            - name: validate token generation works
+              run: |
+                  RAW_JWT=$(curl -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=exampleAudience" | jq -r ".value")
+                  if [[ -z "RAW_JWT" ]]; then
+                    echo "Error: RAW_JWT should be set"
+                    exit 1
+                  fi
+
+                  DECODED_JWT_BODY=$(echo $RAW_JWT | jq -R 'split(".") | .[1] | @base64d | fromjson')
+                  if [[ -z "$DECODED_JWT_BODY" ]]; then
+                    echo "Error: DECODED_JWT_BODY should be set"
+                    exit 1
+                  fi
+
+                  ISS=$(echo $DECODED_JWT_BODY | jq -r '.iss')
+                  if [[ -z "$ISS" ]]; then
+                    echo "Error: ISS should be set"
+                    exit 1
+                  fi
+
+                  curl "$ISS/.well-known/keys" > jwks.json
+                  JWKS=$(cat ./jwks.json)
+                  if [[ -z "$JWKS" ]]; then
+                    echo "Error: JWKS should be set"
+                    exit 1
+                  fi
+                  KID=$(cat ./jwks.json | jq -r ".keys[0].kid")
+
+                  # Verify that the JWT is valid, w/ a good signature.
+                  # `step` supports --jwks to reference a remote JWKS, but reasonably won't validate
+                  # because we're not using TLS on the test server, so we download it ourselves.
+                  echo $RAW_JWT | step crypto jwt verify \
+                    --aud=exampleAudience \
+                    --iss=$ISS \
+                    --jwks=./jwks.json \
+                    --kid=$KID
+
+                  WORKFLOW=$(echo $DECODED_JWT_BODY | jq -r '.workflow')
+                  AUD=$(echo $DECODED_JWT_BODY | jq -r '.aud')
+                  EVENT_NAME=$(echo $DECODED_JWT_BODY | jq -r '.event_name')
+                  SUB=$(echo $DECODED_JWT_BODY | jq -r '.sub')
+                  if [[ "$WORKFLOW" != "test.yml" ]]; then
+                    echo "Error: WORKFLOW should be test.yml but is $WORKFLOW"
+                    exit 1
+                  fi
+                  if [[ "$AUD" != "exampleAudience" ]]; then
+                    echo "Error: AUD should be exampleAudience but is $AUD"
+                    exit 1
+                  fi
+                  if [[ "$EVENT_NAME" != "push" ]]; then
+                    echo "Error: EVENT_NAME should be push but is $EVENT_NAME"
+                    exit 1
+                  fi
+                  # Forgejo 16 generates subjects with immutable identifier
+                  # (https://codeberg.org/forgejo/forgejo/issues/12355); this supports checking both formats.
+                  if [[ ! "$SUB" =~ ^repo:root(-[0-9]+)?/example-id-tokens(-[0-9]+)?:ref:refs/heads/main$ ]]; then
+                    echo "Error: SUB should be repo:root-N/example-id-tokens-N:ref:refs/heads/main but is $SUB"
+                    exit 1
+                  fi
+
+    generation-not-allowed:
+        enable-openid-connect: false
+        runs-on: docker
+        steps:
+            - name: check variables are unset
+              run: |
+                  if [[ -n "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" ]]; then
+                    echo "Error: ACTIONS_ID_TOKEN_REQUEST_TOKEN should be unset"
+                    exit 1
+                  fi
+                  if [[ -n "$ACTIONS_ID_TOKEN_REQUEST_URL" ]]; then
+                    echo "Error: ACTIONS_ID_TOKEN_REQUEST_TOKEN should be unset"
+                    exit 1
+                  fi

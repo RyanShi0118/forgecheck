@@ -1,0 +1,23 @@
+on:
+  schedule:
+    - cron: '* * * * *'
+
+jobs:
+  test:
+    runs-on: ${{ vars.TEST_SCHEDULE_RUNSON }}
+    container:
+      image: data.forgejo.org/oci/debian:trixie
+      options: "--volume /srv/example:/srv/example"
+
+    steps:
+      - name: save context
+        run: |
+          d=/srv/example/post-7-0-schedule/contexts/$FORGEJO_EVENT_NAME
+          mkdir -p $d
+          cat > $d/github <<'EOF'
+          ${{ toJSON(github) }}
+          EOF
+
+      - run: |
+          echo "TEST_SCHEDULE_RUNSON=${{ vars.TEST_SCHEDULE_RUNSON }}"
+          touch /srv/example/post-7-0-schedule-volume/DONE

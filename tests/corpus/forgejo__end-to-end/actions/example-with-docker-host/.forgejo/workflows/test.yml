@@ -1,0 +1,10 @@
+on: [push]
+
+jobs:
+  build:
+    runs-on: docker
+    container:
+      image: data.forgejo.org/oci/docker:28-cli
+    steps:
+      - run: ls -l /var/run/docker.sock
+      - run: docker ps

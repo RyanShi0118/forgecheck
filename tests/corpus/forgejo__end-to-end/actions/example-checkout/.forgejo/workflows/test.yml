@@ -1,0 +1,10 @@
+on: [push]
+jobs:
+  v3:
+    runs-on: docker
+    steps:
+      - uses: actions/checkout@v3
+  v4:
+    runs-on: docker
+    steps:
+      - uses: actions/checkout@v4
